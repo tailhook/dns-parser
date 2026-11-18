@@ -64,11 +64,16 @@ impl Builder {
         self
     }
     fn write_name(&mut self, name: &str) {
-        for part in name.split('.') {
-            assert!(part.len() < 63);
-            let ln = part.len() as u8;
-            self.buf.push(ln);
-            self.buf.extend(part.as_bytes());
+        // A final dot represents the root label, which is written below.
+        let name = if name.ends_with('.') { &name[..name.len()-1] } else { name };
+        if !name.is_empty() {
+            for part in name.split('.') {
+                assert!(!part.is_empty(), "empty label in name");
+                assert!(part.len() < 63);
+                let ln = part.len() as u8;
+                self.buf.push(ln);
+                self.buf.extend(part.as_bytes());
+            }
         }
         self.buf.push(0);
     }
@@ -110,6 +115,55 @@ mod test {
         let result = b"\x06%\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\
                       \x07example\x03com\x00\x00\x01\x00\x01";
         assert_eq!(&bld.build().unwrap()[..], &result[..]);
+    }
+
+    #[test]
+    fn build_query_with_trailing_root_dot() {
+        use Packet;
+
+        let mut relative = Builder::new_query(0, false);
+        relative.add_question("_adb-tls-connect._tcp.local", false, QT::All, QC::Any);
+        let mut absolute = Builder::new_query(0, false);
+        absolute.add_question("_adb-tls-connect._tcp.local.", false, QT::All, QC::Any);
+        let bytes = absolute.build().unwrap();
+        assert_eq!(bytes, relative.build().unwrap());
+        let packet = Packet::parse(&bytes).unwrap();
+        assert_eq!(packet.questions.len(), 1);
+        assert_eq!(packet.questions[0].qname.to_string(), "_adb-tls-connect._tcp.local");
+        assert_eq!(packet.questions[0].qtype, QT::All);
+        assert_eq!(packet.questions[0].qclass, QC::Any);
+    }
+
+    #[test]
+    fn build_root_question_followed_by_another_question() {
+        use Packet;
+
+        for root in &["", "."] {
+            let mut bld = Builder::new_query(1573, true);
+            bld.add_question(root, false, QT::NS, QC::IN);
+            bld.add_question("example.com.", true, QT::A, QC::IN);
+            let bytes = bld.build().unwrap();
+            assert_eq!(&bytes[12..17], b"\x00\x00\x02\x00\x01");
+            let packet = Packet::parse(&bytes).unwrap();
+            assert_eq!(packet.questions.len(), 2);
+            assert_eq!(packet.questions[0].qname.to_string(), "");
+            assert_eq!(packet.questions[0].qtype, QT::NS);
+            assert_eq!(packet.questions[1].qname.to_string(), "example.com");
+            assert_eq!(packet.questions[1].qtype, QT::A);
+            assert!(packet.questions[1].prefer_unicast);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected="empty label in name")]
+    fn reject_interior_empty_label() {
+        Builder::new_query(0, false).add_question("example..com", false, QT::A, QC::IN);
+    }
+
+    #[test]
+    #[should_panic(expected="empty label in name")]
+    fn reject_repeated_root_dot() {
+        Builder::new_query(0, false).add_question("example.com..", false, QT::A, QC::IN);
     }
 
     #[test]
